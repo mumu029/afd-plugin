@@ -19,9 +19,15 @@ from transformers import DeepseekV2Config, DeepseekV3Config, GlmMoeDsaConfig
 from vllm.config import VllmConfig
 from vllm.logger import init_logger
 from vllm.model_executor.layers import fused_moe
+from vllm.model_executor.layers.linear import ReplicatedLinear
 from vllm.model_executor.models import deepseek_v2 as native
 
-from afd_plugin.config import CAMP2P_CONNECTOR, AFDConfig, parse_afd_config
+from afd_plugin.config import (
+    AFD_ASYNC_CONNECTOR,
+    CAMP2P_CONNECTOR,
+    AFDConfig,
+    parse_afd_config,
+)
 from afd_plugin.model_executor.ffn.experts_shell import (
     AFDFFNExpertsModel,
     FFNExpertsSpec,
@@ -73,6 +79,7 @@ def _checkpoint_weight_roles(
     config: _DeepseekAdapterConfig,
     *,
     compute_gate_on_attention: bool,
+    async_cam: bool = False,
 ) -> frozenset[str]:
     """Classify one native checkpoint path by its AFD execution owner."""
     layer_path = layer_weight_path(name)
@@ -85,6 +92,10 @@ def _checkpoint_weight_roles(
     if stage != "mlp":
         return BOTH_ROLES
 
+    # The Ascend FFN loads a native MoE, including its gate parameter,
+    # even though only Attention runs the gate in routed Async CAM.
+    if async_cam and remainder and remainder[0] == "gate":
+        return BOTH_ROLES
     if compute_gate_on_attention and (
         not _is_moe_layer(config, layer_idx)
         or (remainder and remainder[0] in ("gate", "shared_experts"))
@@ -115,13 +126,12 @@ def _remote_experts(vllm_config: VllmConfig, **kwargs: Any) -> "MoERunner":
 
 
 class AFDDeepseekV2CAMP2PMoE(native.DeepseekV2MoE):
-    """DeepSeek-V2 MoE of Ascend's Attention role under CAM P2P, where the FFN
-    role runs the whole block: only a remote runner, without weights."""
+    """Ascend Attention shell for whole-block CAMP2P and routed Async CAM."""
 
     # Patch reason: native DeepseekV2MoE constructs the gate and the shared and
     # routed experts locally.
-    # Patch functionality: construct only the runner that sends the hidden
-    # states to the FFN role, and the expert counts the native model reads.
+    # Patch functionality: construct the remote runner and expert counts.
+    # Async CAM also retains the gate and shared experts on Attention.
     # Signature: AFD-owned; takes vllm_config for the factory, and omits
     # quant_config because no local expert kernel is constructed.
     # Upstream: vLLM v0.36.0, vllm/model_executor/models/deepseek_v2.py
@@ -136,6 +146,41 @@ class AFDDeepseekV2CAMP2PMoE(native.DeepseekV2MoE):
         # ### PATCH START: construct a remote-experts native MoE shell.
         nn.Module.__init__(self)
         eplb_config = vllm_config.parallel_config.eplb_config
+        self.async_cam = (
+            parse_afd_config(vllm_config, validate=False).connector
+            == AFD_ASYNC_CONNECTOR
+        )
+        if self.async_cam:
+            # Use the same Ascend gate and FP32 route projection as Async CAM V4.
+            self.gate = ReplicatedLinear(
+                config.hidden_size,
+                config.n_routed_experts,
+                bias=False,
+                quant_config=None,
+                prefix=f"{prefix}.gate",
+            )
+            self.gate.precast_fp32_weight = True
+            self.gate.e_score_correction_bias = None
+            self.is_sequence_parallel = (
+                vllm_config.parallel_config.use_sequence_parallel_moe
+            )
+            self.is_fused_shared_expert_enabled = False
+            # With routes, the FFN runs only the routed experts, so Attention runs
+            # the shared experts; otherwise the FFN runs the whole MoE.
+            self.shared_experts = (
+                native.DeepseekV2MLP(
+                    hidden_size=config.hidden_size,
+                    intermediate_size=config.moe_intermediate_size
+                    * config.n_shared_experts,
+                    hidden_act=config.hidden_act,
+                    quant_config=vllm_config.quant_config,
+                    is_sequence_parallel=self.is_sequence_parallel,
+                    reduce_results=False,
+                    prefix=f"{prefix}.shared_experts",
+                )
+                if config.n_shared_experts
+                else None
+            )
         ep_size = native.get_ep_group().device_group.size()
         self.n_routed_experts = int(config.n_routed_experts)
         self.n_shared_experts = int(config.n_shared_experts)
@@ -145,7 +190,7 @@ class AFDDeepseekV2CAMP2PMoE(native.DeepseekV2MoE):
         self.n_local_physical_experts = self.n_physical_experts // ep_size
         self.experts = build_expert(
             vllm_config,
-            gate=None,
+            gate=self.gate if self.async_cam else None,
             num_experts=config.n_routed_experts,
             top_k=config.num_experts_per_tok,
             hidden_size=config.hidden_size,
@@ -162,17 +207,26 @@ class AFDDeepseekV2CAMP2PMoE(native.DeepseekV2MoE):
         )
         # ### PATCH END: construct a remote-experts native MoE shell.
 
-    # Patch reason: an Ascend graph dropped CAMP2P sends through the native view (#643).
-    # Patch functionality: pass the original 2-D activation to CAMP2P.
+    # Patch reason: a native view dropped CAMP2P sends in Ascend graphs (#643).
+    # Async CAM needs local routing and shared experts for routed-only FFN.
+    # Patch functionality: pass the original activation to both runners and
+    # supply the Attention gate and shared experts to Async CAM.
     # Signature: matches vLLM v0.36.0 DeepseekV2MoE.forward (770a0d5e).
     def forward(
         self,
         hidden_states: torch.Tensor,
         already_sequence_parallel: bool = False,
     ) -> torch.Tensor:
-        # ### PATCH START: preserve the CAMP2P graph reference.
+        # ### PATCH START: dispatch the original activation to the CAM runner.
+        if self.async_cam:
+            return self.experts(
+                hidden_states,
+                router_logits=hidden_states,
+                attention_gate=self.gate,
+                shared_experts=self.shared_experts,
+            )
         return self.experts(hidden_states=hidden_states, router_logits=hidden_states)
-        # ### PATCH END: preserve the CAMP2P graph reference.
+        # ### PATCH END: dispatch the original activation to the CAM runner.
 
 
 def _uses_mha(config: _DeepseekAdapterConfig) -> bool:
@@ -256,7 +310,11 @@ class AFDDeepseekV2DecoderLayer(native.DeepseekV2DecoderLayer):
         self.is_moe_layer = is_moe_layer
         compute_gate_on_attention = afd_config.compute_gate_on_attention
         device_type = native.current_platform.device_type
-        if compute_gate_on_attention and device_type != "cuda":
+        if (
+            compute_gate_on_attention
+            and device_type != "cuda"
+            and afd_config.connector != AFD_ASYNC_CONNECTOR
+        ):
             raise RuntimeError(
                 "DeepSeekV2 compute_gate_on_attention requires CUDA",
             )
@@ -295,9 +353,9 @@ class AFDDeepseekV2DecoderLayer(native.DeepseekV2DecoderLayer):
                 **attn_kwargs,
             )
 
-            uses_camp2p_moe_runner = (
+            uses_cam_moe_runner = (
                 device_type == "npu"
-                and afd_config.connector == CAMP2P_CONNECTOR
+                and afd_config.connector in (CAMP2P_CONNECTOR, AFD_ASYNC_CONNECTOR)
                 and config.model_type == "deepseek_v2"
             )
             if self.is_moe_layer and device_type == "cuda":
@@ -318,7 +376,7 @@ class AFDDeepseekV2DecoderLayer(native.DeepseekV2DecoderLayer):
                         prefix=f"{prefix}.mlp",
                         routed_scale_mode=_routed_scale_mode(use_mha),
                     )
-            elif self.is_moe_layer and uses_camp2p_moe_runner:
+            elif self.is_moe_layer and uses_cam_moe_runner:
                 self.mlp = AFDDeepseekV2CAMP2PMoE(
                     config=config,
                     vllm_config=vllm_config,
@@ -338,15 +396,21 @@ class AFDDeepseekV2DecoderLayer(native.DeepseekV2DecoderLayer):
         elif afd_role == "ffn":
             # Ascend only: the CUDA FFN runs AFDDeepseekV2RoutedExperts.
             self.self_attn = native.PPMissingLayer()
-            if self.is_moe_layer:
+            if compute_gate_on_attention and not self.is_moe_layer:
+                self.mlp = native.PPMissingLayer()
+            elif self.is_moe_layer:
                 # vLLM models bind FusedMoEFactory at module import time. AFD
                 # can import native DeepSeek before vLLM-Ascend patches the
                 # package factory, so refresh that binding after platform
                 # initialization and before constructing the NPU FFN MoE.
                 if device_type == "npu":
                     native.FusedMoEFactory = fused_moe.FusedMoEFactory
+                moe_config = (
+                    _without_shared_experts(config)
+                    if afd_config.connector == AFD_ASYNC_CONNECTOR else config
+                )
                 self.mlp = native.DeepseekV2MoE(
-                    config=config,
+                    config=moe_config,
                     parallel_config=parallel_config,
                     quant_config=quant_config,
                     prefix=f"{prefix}.mlp",
@@ -524,6 +588,18 @@ class AFDDeepseekV2ForCausalLM(
         self.afd_role = self.afd_config.role
         super().__init__(vllm_config=vllm_config, prefix=prefix)
 
+    def get_bf16_expert_owners(self) -> list[nn.Module]:
+        """Return native Ascend routed-expert owners in CAM layer order."""
+        if self.afd_role != "ffn" or self.afd_config.connector != AFD_ASYNC_CONNECTOR:
+            raise RuntimeError("BF16 expert owners require Async CAM FFN")
+        owners = []
+        for index in self.get_experts_layer_indices():
+            experts = self.model.layers[index].mlp.experts
+            if experts._shared_experts is not None:
+                raise ValueError("V2-Lite shared experts must run on Attention")
+            owners.append(experts.routed_experts)
+        return owners
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         return super().load_weights(
             filter_role_weights(
@@ -533,6 +609,7 @@ class AFDDeepseekV2ForCausalLM(
                     _checkpoint_weight_roles,
                     config=self.config,
                     compute_gate_on_attention=self.afd_config.compute_gate_on_attention,
+                    async_cam=self.afd_config.connector == AFD_ASYNC_CONNECTOR,
                 ),
             )
         )
