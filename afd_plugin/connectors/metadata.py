@@ -539,6 +539,7 @@ class CancellableGlooControl:
     # Keep a stalled body transfer below the FFN worker's five-second join.
     _BODY_TIMEOUT = timedelta(seconds=3)
     _STOP = b"stop"
+    _SENDING = b"sending"
 
     def __init__(self, store: Store, rank: int) -> None:
         self.store = store
@@ -551,7 +552,14 @@ class CancellableGlooControl:
     def _key(rank: int) -> str:
         return f"camp2p/control/{rank}"
 
-    def drain(self) -> None:
+    def _seal(self) -> bool:
+        # The sender owns this slot from before posting Gloo until its
+        # transfer completes. A late header cannot cross the STOP marker.
+        return (
+            self.waker.compare_set(self.key + "/state", b"", self._STOP) == self._STOP
+        )
+
+    def drain(self, *, close: bool = True) -> None:
         """Let the DP coordinator finish dummy batches after the last reply.
 
         FFN stop RPCs arrive independently. Stopping one rank during the
@@ -565,7 +573,7 @@ class CancellableGlooControl:
         deadline = monotonic() + 2.0
         try:
             while monotonic() + quiet_seconds <= deadline:
-                if not activity.wait(quiet_seconds):
+                if not activity.wait(quiet_seconds) and (not close or self._seal()):
                     return
                 activity.clear()
             raise RuntimeError("CAMP2P control traffic is active; retain resources")
@@ -573,6 +581,8 @@ class CancellableGlooControl:
             self._draining = None
 
     def wake(self) -> None:
+        if not self._seal():
+            raise RuntimeError("CAMP2P control send is active; retain resources")
         self.waker.queue_push(self.key, self._STOP)
 
     def send(
@@ -581,11 +591,18 @@ class CancellableGlooControl:
         data = bytearray(encode_control_payload(payload))
         body = torch.frombuffer(data, dtype=torch.uint8)
         for peer in dst:
-            # Post the body first, so the receiver never times out waiting
-            # for an idle peer to begin its next forward.
+            # One serial sender per FFN. Only a completed body releases
+            # the slot. Failed/partial transfers must keep resources live.
+            key = self._key(peer)
+            state = key + "/state"
+            if self.store.compare_set(state, b"", self._SENDING) != self._SENDING:
+                from afd_plugin.connectors.base import AFDControlPlaneClosedError
+
+                raise AFDControlPlaneClosedError("CAMP2P control receiver stopping")
             work = group.send([body], peer, 0)
-            self.store.queue_push(self._key(peer), str(len(data)).encode())
-            work.wait()
+            self.store.queue_push(key, str(len(data)).encode())
+            work.wait(self._BODY_TIMEOUT)
+            self.store.set(state, b"")
 
     def receive(self, src: int, group: ProcessGroup) -> AFDControlPayload:
         # A blocking pop inherits the rendezvous deadline. Only an empty

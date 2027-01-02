@@ -81,6 +81,12 @@ def fail_if_unsupported_npu_afd_features(
             f"{type(extra_info).__name__}",
         )
     extra_info.validate_supported()
+    from vllm_ascend.utils import AscendDeviceType, get_ascend_device_type
+
+    if get_ascend_device_type() == AscendDeviceType.A2:
+        from afd_plugin.connectors.npu.camp2p.a2_windows import validate_topology
+
+        validate_topology(afd_config.num_attention_ranks, afd_config.num_ffn_ranks)
     uses_ubatching = vllm_config.parallel_config.use_ubatching
     model_config = vllm_config.model_config
     # Mirror the pinned NPUModelRunner's attention backend selection: a sparse

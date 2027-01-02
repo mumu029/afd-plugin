@@ -737,6 +737,32 @@ def test_worker_rejects_deployment_before_device_initialization(
     assert npu_worker.events == []
 
 
+@pytest.mark.parametrize("attn,ffn", [(3, 2), (8, 2)])
+def test_a2_rejects_invalid_topology_before_native_device(
+    npu_worker, monkeypatch, attn, ffn
+):
+    load_host_module(monkeypatch, "afd_plugin.connectors.npu.camp2p.connector")
+    utils = sys.modules["vllm_ascend.utils"]
+    monkeypatch.setattr(utils, "AscendDeviceType", SimpleNamespace(A2="A2"))
+    monkeypatch.setattr(utils, "get_ascend_device_type", lambda: "A2")
+    worker = npu_worker.worker
+    role = worker.afd_expected_role
+    config = npu_vllm_config(
+        role=role,
+        num_attention_ranks=attn,
+        num_ffn_ranks=ffn,
+        data_parallel_size=attn if role == "attention" else ffn,
+        enable_expert_parallel=True,
+        worker_cls=worker.vllm_config.parallel_config.worker_cls,
+        all2all_backend="native-default",
+    )
+    worker.vllm_config = config
+    worker.model_config = config.model_config
+    with pytest.raises(ValueError, match="integral A/F"):
+        worker.init_device()
+    assert npu_worker.events == []
+
+
 def test_worker_prepares_role_config_and_dbo_before_native_device(npu_worker):
     worker = npu_worker.worker
     worker.init_device()

@@ -9,6 +9,11 @@ from threading import Lock
 _session = Lock()
 
 
+def validate_topology(attn: int, ffn: int) -> None:
+    if ffn <= 0 or attn <= 0 or attn + ffn > 8 or attn % ffn:
+        raise ValueError("910B requires integral A/F fan-in and at most 8 ranks")
+
+
 def reserve_windows(
     attn: int,
     ffn: int,
@@ -18,8 +23,7 @@ def reserve_windows(
     element_bytes: int,
     buffer_mb: int | None,
 ) -> None:
-    if ffn <= 0 or attn <= 0 or attn + ffn > 8 or attn % ffn:
-        raise ValueError("910B requires integral A/F fan-in and at most 8 ranks")
+    validate_topology(attn, ffn)
     # Per Attention peer, including HCCL reservation, mailbox and route fields.
     capacity = buffer_mb or int(os.getenv("HCCL_BUFFSIZE", "200"))
     required = (6 << 20) + 8 * 512 + 32 + rows * (hidden * element_bytes + 8 * topk)

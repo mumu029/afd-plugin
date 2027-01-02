@@ -320,6 +320,39 @@ def test_control_receive_preserves_store_failure(monkeypatch):
         channel.receive(1, None)
 
 
+def test_control_stop_cannot_overtake_a_posted_body():
+    store = torch.distributed.HashStore()
+    sender = CancellableGlooControl(store, 1)
+    receiver = CancellableGlooControl(store, 0)
+    payload = AFDControlPayload(
+        dp_metadata_list={}, is_graph_capturing=False, is_warmup=True
+    )
+
+    class Transfer:
+        def send(self, tensors, peer, tag):
+            # Gloo has accepted the body but its header is still unpublished.
+            with pytest.raises(RuntimeError, match="send is active"):
+                receiver.wake()
+            self.data = tensors[0]
+            return self
+
+        def recv(self, tensors, peer, tag):
+            tensors[0].copy_(self.data)
+            return self
+
+        def wait(self, timeout):
+            assert timeout == timedelta(seconds=3)
+
+    group = Transfer()
+    sender.send(payload, [0], group)
+    assert receiver.receive(1, group).is_warmup
+    receiver.wake()
+    with pytest.raises(AFDControlPlaneClosedError):
+        sender.send(payload, [0], group)
+    with pytest.raises(AFDControlPlaneClosedError):
+        receiver.receive(1, group)
+
+
 def _idle_gloo_peer(rank: int, port: int) -> None:
     dist = torch.distributed
     timeout = timedelta(seconds=30)
@@ -361,7 +394,7 @@ def _idle_gloo_peer(rank: int, port: int) -> None:
             thread = Thread(target=receive, daemon=True)
             thread.start()
             assert entered.wait(5)
-            channel.drain()
+            channel.drain(close=False)
             dist.barrier()
             assert exchanged.wait(5)
             channel.drain()
