@@ -51,6 +51,22 @@ def test_bf16_push_waits_for_all_producers_and_receivers(cam):
     assert first._store.check(first._keys("push_stopped", range(4)))
 
 
+def test_bf16_push_stops_attention_before_next_forward(cam):
+    producer, receiver = startup_world(1, 1)
+    session_type = cam.connector_module.BF16PushCAMSession
+    connector = cam.create(tp_size=1).connector
+    connector._session = session_type("bf16", producer)
+    peer = session_type("bf16", receiver)
+    with connector.attention_step():
+        pass
+    peer.report_failure(RuntimeError("FFN replay failed"))
+    with (
+        pytest.raises(RuntimeError, match="FFN replay failed"),
+        connector.attention_step(),
+    ):
+        pytest.fail("submitted a new forward after FFN failure")
+
+
 def test_bf16_push_close_publishes_quiet_after_device_fence(cam):
     producer, receiver = startup_world(1, 1)
     session = cam.connector_module.BF16PushCAMSession("bf16", producer)

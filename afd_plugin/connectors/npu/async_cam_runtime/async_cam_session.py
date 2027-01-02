@@ -109,6 +109,12 @@ class BF16PushCAMSession(PushCAMSession):
         with suppress(Exception):
             self.startup.fail(error)
 
+    def attention_step(self) -> AbstractContextManager[None]:
+        # Check once before forward or graph replay. A combine submitted
+        # after an FFN has exited would wait for a reply it cannot send.
+        self.startup.check_failure()
+        return nullcontext()
+
     def enable_service(self) -> None:
         # Enable only after the blocking warmup, before recording graph inputs.
         self.comm_id = BF16_PUSH_SERVICE
