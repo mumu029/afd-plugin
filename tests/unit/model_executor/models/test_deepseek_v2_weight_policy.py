@@ -121,7 +121,7 @@ def test_weight_role_policy(
         ("attention", False, NAMES[:2]),
         ("attention", True, NAMES[:5]),
         ("ffn", False, (NAMES[0], *NAMES[2:])),
-        ("ffn", True, (NAMES[0], NAMES[3], *NAMES[5:])) ,
+        ("ffn", True, (NAMES[0], NAMES[3], *NAMES[5:])),
     ],
     ids=["gate-on-ffn", "gate-on-attention", "ffn-role", "async-ffn"],
 )
@@ -157,7 +157,9 @@ def test_load_weights_passes_one_shot_generator_to_native_loader(
         "afd_config",
         SimpleNamespace(
             compute_gate_on_attention=compute_gate_on_attention,
-            connector="CAMAsyncAFDConnector" if compute_gate_on_attention else "CAMP2pAFDConnector",
+            connector="CAMAsyncAFDConnector"
+            if compute_gate_on_attention
+            else "CAMP2pAFDConnector",
         ),
     )
     object.__setattr__(model, "config", _config())

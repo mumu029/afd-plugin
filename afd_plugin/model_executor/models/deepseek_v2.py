@@ -407,7 +407,8 @@ class AFDDeepseekV2DecoderLayer(native.DeepseekV2DecoderLayer):
                     native.FusedMoEFactory = fused_moe.FusedMoEFactory
                 moe_config = (
                     _without_shared_experts(config)
-                    if afd_config.connector == AFD_ASYNC_CONNECTOR else config
+                    if afd_config.connector == AFD_ASYNC_CONNECTOR
+                    else config
                 )
                 self.mlp = native.DeepseekV2MoE(
                     config=moe_config,

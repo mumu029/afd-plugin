@@ -617,9 +617,13 @@ and [#105](https://github.com/vllm-project/afd-plugin/issues/105).
 
 ## Model execution flow
 
-On Ascend, the DeepSeek V2/V2-Lite decoder calls the CAMP2P runner at MoE
-layers and `RemoteFFNProxy` at dense layers. Both send the normalized hidden
-states, yield for DBO and receive the completed FFN result for that stage.
+On Ascend with synchronous CAMP2P, the DeepSeek V2/V2-Lite decoder calls
+the CAMP2P runner at MoE layers and `RemoteFFNProxy` at dense layers. Both
+send normalized hidden states, yield for DBO and receive the FFN result.
+With experimental 910B3 BF16 Async CAM, V2-Lite keeps the dense first
+layer, gate computation and shared experts on Attention. The native FFN
+MoE shell also loads the gate parameter, but its device-selected executor
+uses only the routed expert weights for layers 1–26.
 
 The Ascend FFN runner calls the causal-LM wrapper's `compute_ffn_output()`, which
 dispatches to the selected decoder layer. Normal mode executes that layer's

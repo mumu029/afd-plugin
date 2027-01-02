@@ -434,5 +434,7 @@ grace period.
 
 If a combine is pending or device synchronization fails, Attention retains
 its communication resources and reports the error through the shared Store
-without announcing quiet. If the Store itself is down, the original error
+without announcing quiet. An FFN receive, replay or drain failure also
+publishes the error and retains resources. Peers check the first published
+error between batches and at shutdown. If the Store itself is down, the original error
 remains visible locally and peer notification cannot be guaranteed.

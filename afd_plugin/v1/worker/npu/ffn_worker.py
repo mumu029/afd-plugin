@@ -198,6 +198,8 @@ class AFDNPUFFNWorker(NPUWorker):
                     )
                     return
                 self._ffn_loop_error = exc
+                if isinstance(self.model_runner, AsyncNPUFFNModelRunner):
+                    self.model_runner.session.report_failure(exc)
                 logger.exception("AFD NPU FFN worker loop failed")
 
         self._ffn_thread = threading.Thread(

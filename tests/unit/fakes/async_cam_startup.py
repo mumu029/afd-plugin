@@ -24,6 +24,14 @@ class MemoryStore:
             self.values[key] = value.encode() if isinstance(value, str) else value
             self.condition.notify_all()
 
+    def compare_set(self, key, expected, desired):
+        assert not self.closed, "Store used after release"
+        with self.condition:
+            if self.values.get(key, b"") == expected:
+                self.values[key] = desired
+                self.condition.notify_all()
+            return self.values.get(key, b"")
+
     def get(self, key):
         assert not self.closed, "Store used after release"
         with self.condition:

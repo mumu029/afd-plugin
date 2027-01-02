@@ -282,7 +282,9 @@ modes are not supported by this binding.
 
 ## Experimental Ascend 910B synchronous CAMP2P
 
-The `ascend910b` synchronous build adds A2E and E2A only. Use one HCCS
+The `ascend910b` build includes A2E and E2A for synchronous CAMP2P and
+the four dispatch/combine Push operators for experimental 910B3 Async CAM.
+For synchronous CAMP2P use one HCCS
 domain, at most eight ranks in total, and an integral Attention/FFN ratio.
 Configure the same padded per-source row bound and HCCL buffer on both roles.
 A fresh process is required after shutdown because graphs retain window pointers.

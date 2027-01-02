@@ -85,7 +85,9 @@ class AsyncCAMGraphStartup:
         if stage == "error":
             # Publish the shared signal first so new peers still fail if the
             # compatibility publication below loses its Store connection.
-            self._store.set(f"{self._prefix}error", value)
+            # A receiver can also observe and relay a peer's error. Preserve
+            # the first cause when multiple ranks report failures together.
+            self._store.compare_set(f"{self._prefix}error", b"", value.encode())
         self._store.set(f"{self._prefix}{stage}/{self.world_rank}", value)
 
     def check_failure(self) -> None:
@@ -101,7 +103,7 @@ class AsyncCAMGraphStartup:
 
     def fail(self, error: Exception) -> None:
         if self._store is not None:
-            self._publish("error", str(error))
+            self._publish("error", str(error) or type(error).__name__)
 
     def _wait(self, keys: list[str]) -> None:
         assert self._store is not None

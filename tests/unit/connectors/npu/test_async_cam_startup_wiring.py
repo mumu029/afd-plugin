@@ -995,6 +995,42 @@ def receiver_graph_worker(ffn_owners, monkeypatch):
     return worker, weakref.ref(runner._graph)
 
 
+@pytest.mark.parametrize("lost_store", [False, True])
+def test_bf16_replay_failure_reaches_peers_and_retains_graph(
+    receiver_graph_worker, modules, lost_store
+):
+    worker, graph = receiver_graph_worker
+    runner = worker.model_runner
+    attention, _, receiver, peer = startup_world()
+    session = modules[1].BF16PushCAMSession
+    runner.session = session("bf16", receiver)
+    runner.connector.graph_startup = receiver
+    runner.layer_ids = (1,)
+    runner.session.enable_service()
+    error = RuntimeError("replay failed")
+
+    def fail():
+        receiver._store.closed = lost_store
+        raise error
+
+    graph().replay = fail
+    worker.start_ffn_server_loop()
+    worker._ffn_thread.join(timeout=3)
+    assert not worker._ffn_thread.is_alive()
+    with pytest.raises(RuntimeError, match="worker loop failed") as raised:
+        worker.stop_ffn_server_loop()
+    assert raised.value.__cause__ is error
+    assert graph() is not None
+    if not lost_store:
+        surviving = session("bf16", peer)
+        with pytest.raises(RuntimeError, match="replay failed"):
+            surviving.keep_serving(True)
+        surviving.report_failure(RuntimeError("later error"))
+        with pytest.raises(RuntimeError, match="replay failed"):
+            attention.check_failure()
+        assert not receiver._store.check(receiver._keys("push_stopped", [2]))
+
+
 def test_receiver_exit_prevents_further_graph_submission(receiver_graph_worker):
     worker, _ = receiver_graph_worker
     worker.model_runner.layer_ids = (2,)

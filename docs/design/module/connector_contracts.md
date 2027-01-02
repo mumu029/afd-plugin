@@ -349,7 +349,7 @@ precede window destruction. A timeout retains the resources. See the
 [Mega guide](../../npu/CAM_ASYNC_MEGA_CONNECTOR_USER_GUIDE.md#architecture-and-protocol)
 for the timeouts and rebuild requirement.
 
-### Ascend 910C Async CAM sessions
+### Ascend Async CAM sessions
 
 `CAMAsyncAFDConnector` owns configuration, topology, the HCCL group, startup,
 payload validation and final cleanup decisions. It selects a session in

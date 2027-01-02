@@ -104,6 +104,11 @@ class BF16PushCAMSession(PushCAMSession):
         self._quiet = False
         self._finished = False
 
+    def report_failure(self, error: Exception) -> None:
+        # A lost Store must not mask the local serving/close exception.
+        with suppress(Exception):
+            self.startup.fail(error)
+
     def enable_service(self) -> None:
         # Enable only after the blocking warmup, before recording graph inputs.
         self.comm_id = BF16_PUSH_SERVICE
@@ -153,10 +158,7 @@ class BF16PushCAMSession(PushCAMSession):
             self.startup._publish("push_quiet")
             self.startup.phase("push_stopped")
         except Exception as exc:
-            # A local failure must also break peers out of the service loop
-            # or the stop barrier. A lost Store must not mask the first error.
-            with suppress(Exception):
-                self.startup.fail(exc)
+            self.report_failure(exc)
             raise
 
 
