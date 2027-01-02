@@ -4,9 +4,8 @@
 """CPU coverage for the sync gate-on-Attention feature contract.
 
 The public validator is the seam every AFD NPU run passes before execution, so it is
-driven directly rather than through its private helpers. Only the two upstream modules
-the validator reaches for -- the connector factory and the connector's extra-info type
--- are stand-ins; the validator itself is the real one.
+driven directly rather than through its private helpers. The connector factory,
+extra-info type and Ascend device query are stand-ins.
 
 Keeping the assertions on the public entry matters: it fails both when the helper
 starts rejecting supported shapes and when the entry stops calling the helper.
@@ -51,6 +50,10 @@ def extra_info(monkeypatch):
     camp2p.CAMP2PExtraInfo = _FakeExtraInfo
     monkeypatch.setitem(sys.modules, "afd_plugin.connectors.factory", factory)
     monkeypatch.setitem(sys.modules, "afd_plugin.connectors.npu.camp2p", camp2p)
+    utils = types.ModuleType("vllm_ascend.utils")
+    utils.AscendDeviceType = SimpleNamespace(A2="A2", A3="A3")
+    utils.get_ascend_device_type = lambda: "A3"
+    monkeypatch.setitem(sys.modules, "vllm_ascend.utils", utils)
     return info
 
 
