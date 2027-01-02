@@ -194,18 +194,18 @@ def _load_layered_library(path):
 
     try:
         lib = ctypes.CDLL(str(path))
-        identity = lib.afd_layered_identity_v1
+        identity = lib.afd_layered_identity_v2
         identity.argtypes = []
         identity.restype = ctypes.c_char_p
         build = identity()
-        if not build or not re.fullmatch(rb"910B3:v1:[0-9a-f]{64}", build):
+        if not build or not re.fullmatch(rb"910B3:v2:[0-9a-f]{64}", build):
             raise RuntimeError("Incompatible Layered BF16 target or ABI")
-        enqueue = lib.afd_layered_enqueue_v1
+        enqueue = lib.afd_layered_enqueue_v2
         enqueue.argtypes = [ctypes.c_void_p] * 9 + [ctypes.c_int]
         enqueue.restype = ctypes.c_int
         return enqueue, build.decode("ascii")
     except (OSError, AttributeError) as exc:
-        raise RuntimeError("Cannot load Layered BF16 v1 library") from exc
+        raise RuntimeError("Cannot load Layered BF16 v2 library") from exc
 
 
 def _validate_layered_weights(owners, device, get_format):

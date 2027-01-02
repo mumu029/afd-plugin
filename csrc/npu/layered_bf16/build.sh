@@ -20,5 +20,17 @@ for key in cube_core_cnt l0_a_size l0_b_size l0_c_size l1_size; do
 done >"$tmp/afd_platform.h"
 bisheng -O2 -std=c++17 -fPIC -c -x asc --npu-arch=dav-2201 -I"$c/include" -I../ascend_kernels -I"$tmp" -I../ascend_kernels/utils/op_kernel -I"$g/op_kernel" layered.asc -o "$tmp/device.o"
 build_id=$(cat "$tmp/device.o" bridge.cpp | sha256sum | cut -d" " -f1)
-g++ "-DAFD_BUILD_ID=\"$build_id\"" -O2 -std=c++20 -fPIC -shared -I"$c/include" -I"$SP/torch/include" -I"$SP/torch/include/torch/csrc/api/include" -I"$SP/torch_npu/include" -I"$PYTHONHOME/include/python3.12" bridge.cpp "$tmp/device.o" -L"$c/lib64" -lascendc_runtime -lascendcl -lruntime -L"$SP/torch_npu/lib" -ltorch_npu -L"$SP/torch/lib" -lc10 -ltorch_cpu -o "$tmp/kernel.so"
+includes=(-I"$c/include" -I"$SP/torch/include" -I"$SP/torch/include/torch/csrc/api/include"
+          -I"$SP/torch_npu/include" -I"$PYTHONHOME/include/python3.12")
+g++ "-DAFD_BUILD_ID=\"$build_id\"" -O2 -std=c++20 -fPIC "${includes[@]}" -c bridge.cpp -o "$tmp/bridge.o"
+objects=("$tmp/bridge.o" "$tmp/device.o")
+libs=(-L"$c/lib64" -lascendc_runtime -lascendcl -lruntime -L"$SP/torch/lib" -lc10 -ltorch_cpu)
+if [[ ${1:-} == --check ]]; then
+    g++ -O2 -std=c++20 "${includes[@]}" ../../../tests/npu/check_layered_bf16_launch.cpp \
+        "${objects[@]}" -Wl,--wrap=aclrtGetFuncBySymbol -Wl,--wrap=aclrtLaunchKernelWithArgsArray \
+        "${libs[@]}" -lprofapi -lmmpa -lunified_dlog -lc_sec -o "$tmp/check"
+    "$tmp/check"
+    echo "Layered BF16 immediate and deferred launch checks passed (two injected errors expected)."
+fi
+g++ -shared "${objects[@]}" -L"$SP/torch_npu/lib" -ltorch_npu "${libs[@]}" -o "$tmp/kernel.so"
 mv "$tmp/kernel.so" "$out"

@@ -32,6 +32,7 @@ device, a multi-rank launch, or only a host Python environment.
 | `async_cam_runtime.py` | torchrun, 3 910C devices | Synthetic-weight integration of the real Async FFN runner and CAM connector |
 | `standalone_cam_attention.py` | 1 device paired with FFN service | Real CAM Attention peer for validating a separately launched routed-only FFN service |
 | `_gmm_native_reference.py` | child process, 1 device | Isolated CANN A8W8 reference helper without AFD/Ascend custom op-API overrides |
+| `check_layered_bf16_launch.cpp` | 910B build environment, no device | Run `bash csrc/npu/layered_bf16/build.sh --check` to test immediate and queued W13/W2 failures with a simulated queue and ACL launch calls |
 | `check_a2e_window.cpp`, `check_pull_layout.cpp` | host C++ compiler | Standalone C++ header self-checks for A2E window offsets and Pull MegaMoE layout math |
 | `__init__.py` | - | Package marker |
 

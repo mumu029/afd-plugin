@@ -452,5 +452,8 @@ dimensions, 1408 intermediate dimensions and 1–256 or 4096 receive rows.
 Without the optional library or outside these capacities the BF16 runner
 keeps native BF16 grouped matmul. Automatic selection requires Ascend910B3.
 Use ND BF16 weights on all layers. Disable NZ conversion for these weights.
-An installed library must export the v1 ABI and every FFN rank must load the
-same build. Incompatible binaries and non-ND weights fail during startup.
+An installed library must export the v2 ABI and every FFN rank must load the
+same build. Rebuild the optional library before updating from v1.
+Incompatible binaries and non-ND weights fail during startup. Both kernel
+launches check their ACL status. Failure to submit W13 skips W2. With the
+task queue enabled, a callback failure can surface at the next device fence.

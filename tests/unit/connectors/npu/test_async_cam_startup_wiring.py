@@ -1567,16 +1567,19 @@ def test_layered_library_contract(monkeypatch):
     monkeypatch.setattr(ctypes, "CDLL", lambda path: library)
     with pytest.raises(RuntimeError, match="Cannot load"):
         _load_layered_library("missing-symbol")
-    identity = MagicMock(return_value=b"910B2:v1:" + b"a" * 64)
-    library.afd_layered_identity_v1 = identity
+    identity = MagicMock(return_value=b"910B2:v2:" + b"a" * 64)
+    library.afd_layered_identity_v2 = identity
     with pytest.raises(RuntimeError, match="Incompatible"):
         _load_layered_library("wrong-target")
     identity.return_value = b"910B3:v1:" + b"a" * 64
+    with pytest.raises(RuntimeError, match="Incompatible"):
+        _load_layered_library("unchecked-launch")
+    identity.return_value = b"910B3:v2:" + b"a" * 64
     with pytest.raises(RuntimeError, match="Cannot load"):
         _load_layered_library("missing-enqueue")
-    library.afd_layered_enqueue_v1 = MagicMock()
+    library.afd_layered_enqueue_v2 = MagicMock()
     enqueue, build = _load_layered_library("valid")
-    assert enqueue is library.afd_layered_enqueue_v1
+    assert enqueue is library.afd_layered_enqueue_v2
     assert build == identity.return_value.decode()
     monkeypatch.setattr(ctypes, "CDLL", MagicMock(side_effect=OSError))
     with pytest.raises(RuntimeError, match="Cannot load"):
